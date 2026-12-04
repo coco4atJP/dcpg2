@@ -65,6 +65,7 @@ PRAISES = [
 
 # Scientific key pad, left card.
 FUNC_GRID: list[tuple[list[str], list[int]]] = [
+    (["MC", "MR", "M+", "M−"], [1, 1, 1, 1]),
     (["sin", "cos", "tan", "DEG"], [1, 1, 1, 1]),
     (["ln", "log", "x²", "√"], [1, 1, 1, 1]),
     (["π", "e", "^", "n!"], [1, 1, 1, 1]),
@@ -83,6 +84,8 @@ GRID = KEYPAD_GRID  # kept for compatibility with tests / callers
 
 FUNCTION_LABELS = {"sin", "cos", "tan", "ln", "log", "√", "x²", "n!", "π", "e"}
 
+MEMORY_LABELS = {"MC", "MR", "M+", "M−"}
+
 KEY_MAP = {
     "enter": "=",
     "+": "+",
@@ -100,6 +103,7 @@ CATEGORY_COLORS = {
     "digit": ("#26262E", "#FFFFFF"),
     "operator": ("#FF5A1F", "#FFFFFF"),
     "function": ("#5B2EE5", "#FFFFFF"),
+    "memory": ("#6A1B9A", "#FFFFFF"),
     "utility": ("#3A3A44", "#FFFFFF"),
     "clear": ("#D32F2F", "#FFFFFF"),
     "angle": ("#00897B", "#FFFFFF"),
@@ -143,6 +147,8 @@ def button_colors(label: str) -> tuple[str, str]:
         return CATEGORY_COLORS["clear"]
     if label == "DEG":
         return CATEGORY_COLORS["angle"]
+    if label in MEMORY_LABELS:
+        return CATEGORY_COLORS["memory"]
     if label in SYMBOL_TO_OP:
         return CATEGORY_COLORS["operator"]
     if label in FUNCTION_LABELS:
@@ -480,6 +486,10 @@ def main(page: ft.Page) -> None:
         angle_button = buttons.get("DEG")
         if angle_button is not None:
             angle_button.content.value = calc.angle_label
+        for mem_label in ("MC", "MR"):
+            mem_button = buttons.get(mem_label)
+            if mem_button is not None:
+                mem_button.opacity = 1.0 if calc.has_memory else 0.45
         page.update()
 
     def recolor(label: str) -> None:
@@ -512,6 +522,14 @@ def main(page: ft.Page) -> None:
             calc.equals()
         elif label == "DEG":
             calc.toggle_angle()
+        elif label == "MC":
+            calc.memory_clear()
+        elif label == "MR":
+            calc.memory_recall()
+        elif label == "M+":
+            calc.memory_add()
+        elif label == "M−":
+            calc.memory_subtract()
         elif label in FUNCTION_LABELS:
             calc.apply_function(label)
         elif label in SYMBOL_TO_OP:
@@ -527,7 +545,7 @@ def main(page: ft.Page) -> None:
                 play_sound("clear")
             elif label == "=":
                 play_sound("equals")
-            elif label in FUNCTION_LABELS or label == "DEG":
+            elif label in FUNCTION_LABELS or label in MEMORY_LABELS or label == "DEG":
                 play_sound("function")
             elif label in SYMBOL_TO_OP:
                 play_sound("operator")

@@ -69,6 +69,11 @@ class Calculator:
         self.expression = ""
         self.error = False
         self.angle_degrees = True
+        self.memory: Decimal | None = None
+
+    @property
+    def has_memory(self) -> bool:
+        return self.memory is not None
 
     @property
     def display(self) -> str:
@@ -206,6 +211,38 @@ class Calculator:
 
         self.expression = f"{before}!" if name == "n!" else f"{name}({before})"
         self.entry = result_text
+        self.overwrite = True
+
+    def memory_clear(self) -> None:
+        """MC: forget the stored value. Works even in the error state."""
+        self.memory = None
+        if not self.error:
+            self.expression = "MC"
+
+    def memory_add(self) -> None:
+        """M+: add the current entry to memory (脳に刻む)."""
+        if self.error:
+            return
+        base = self.memory if self.memory is not None else Decimal(0)
+        self.memory = base + Decimal(self.entry)
+        self.expression = f"M = {format_number(self.memory)}"
+        self.overwrite = True
+
+    def memory_subtract(self) -> None:
+        """M-: subtract the current entry from memory."""
+        if self.error:
+            return
+        base = self.memory if self.memory is not None else Decimal(0)
+        self.memory = base - Decimal(self.entry)
+        self.expression = f"M = {format_number(self.memory)}"
+        self.overwrite = True
+
+    def memory_recall(self) -> None:
+        """MR: bring the stored value back into the entry."""
+        if self.error or self.memory is None:
+            return
+        self.entry = format_number(self.memory)
+        self.expression = "MR"
         self.overwrite = True
 
     def _fail(self) -> None:
