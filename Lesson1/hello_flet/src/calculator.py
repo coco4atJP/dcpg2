@@ -66,6 +66,7 @@ class Calculator:
         self.accumulator: Decimal | None = None
         self.operator: str | None = None
         self.overwrite = True
+        self.has_operand = False
         self.expression = ""
         self.error = False
         self.angle_degrees = True
@@ -84,6 +85,7 @@ class Calculator:
         self.accumulator = None
         self.operator = None
         self.overwrite = True
+        self.has_operand = False
         self.expression = ""
         self.error = False
 
@@ -113,6 +115,7 @@ class Calculator:
             self.entry = "-" + digit
         elif _digits(self.entry) < MAX_DIGITS:
             self.entry += digit
+        self.has_operand = True
 
     def dot(self) -> None:
         if self.error:
@@ -122,12 +125,13 @@ class Calculator:
             self.overwrite = False
         elif "." not in self.entry:
             self.entry += "."
+        self.has_operand = True
 
     def press_operator(self, symbol: str) -> None:
         if self.error:
             return
         value = Decimal(self.entry)
-        if self.operator is not None and self.accumulator is not None and not self.overwrite:
+        if self.operator is not None and self.accumulator is not None and self.has_operand:
             try:
                 self.accumulator = calculate(
                     self.accumulator, SYMBOL_TO_OP[self.operator], value
@@ -140,6 +144,7 @@ class Calculator:
             self.accumulator = value
         self.operator = symbol
         self.overwrite = True
+        self.has_operand = False
         self.expression = f"{self.entry} {symbol}"
 
     def equals(self) -> None:
@@ -160,6 +165,7 @@ class Calculator:
         self.accumulator = None
         self.operator = None
         self.overwrite = True
+        self.has_operand = False
 
     def toggle_angle(self) -> None:
         self.angle_degrees = not self.angle_degrees
@@ -177,6 +183,7 @@ class Calculator:
             self.entry = str(value)[:12]
             self.expression = name
             self.overwrite = True
+            self.has_operand = True
             return
 
         before = format_number(Decimal(self.entry))
@@ -212,6 +219,7 @@ class Calculator:
         self.expression = f"{before}!" if name == "n!" else f"{name}({before})"
         self.entry = result_text
         self.overwrite = True
+        self.has_operand = True
 
     def memory_clear(self) -> None:
         """MC: forget the stored value. Works even in the error state."""
@@ -227,6 +235,7 @@ class Calculator:
         self.memory = base + Decimal(self.entry)
         self.expression = f"M = {format_number(self.memory)}"
         self.overwrite = True
+        self.has_operand = True
 
     def memory_subtract(self) -> None:
         """M-: subtract the current entry from memory."""
@@ -236,6 +245,7 @@ class Calculator:
         self.memory = base - Decimal(self.entry)
         self.expression = f"M = {format_number(self.memory)}"
         self.overwrite = True
+        self.has_operand = True
 
     def memory_recall(self) -> None:
         """MR: bring the stored value back into the entry."""
@@ -244,11 +254,13 @@ class Calculator:
         self.entry = format_number(self.memory)
         self.expression = "MR"
         self.overwrite = True
+        self.has_operand = True
 
     def _fail(self) -> None:
         self.entry = "Error"
         self.accumulator = None
         self.operator = None
         self.overwrite = True
+        self.has_operand = False
         self.expression = ""
         self.error = True

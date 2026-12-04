@@ -184,6 +184,27 @@ def test_memory_recall_feeds_into_calculation():
     assert calc.expression == "2 + 5 ="
 
 
+def test_operator_after_memory_recall_keeps_pending_operation():
+    calc = Calculator()
+    feed(calc, "5", "M+", "C", "2", "+", "MR", "+", "3", "=")
+    assert calc.display == "10"
+    assert calc.expression == "7 + 3 ="
+
+
+def test_operator_after_memory_add_keeps_pending_operation():
+    calc = Calculator()
+    feed(calc, "2", "+", "3", "M+", "+", "4", "=")
+    assert calc.display == "9"
+    assert calc.expression == "5 + 4 ="
+
+
+def test_operator_after_function_result_keeps_pending_operation():
+    calc = Calculator()
+    feed(calc, "2", "+", "9", "√", "+", "4", "=")
+    assert calc.display == "9"
+    assert calc.expression == "5 + 4 ="
+
+
 def test_calculate_helpers():
     from decimal import Decimal
 
