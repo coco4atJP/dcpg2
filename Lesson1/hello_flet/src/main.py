@@ -1,298 +1,640 @@
-"""A low-poly pelican riding a bicycle, drawn with Flet Canvas.
+"""ドパガキ仕様の電卓（横長・高視認性レイアウト）。
 
-Everything is generated from simple 3D primitives and projected by hand, so
-there are no rendering dependencies beyond Flet itself.
+四則演算 + 科学関数ロジックは calculator.py、このファイルは刺激撒き散らし
+つつ「見やすさ」を優先した UI 層。Run with `uv run flet run`.
 """
 
 import asyncio
-import math
+import random
+import subprocess
+import time
 
 import flet as ft
-from flet.canvas import Canvas, Path
-from flet.controls.painting import Paint, PaintingStyle
 
-Vec = tuple[float, float, float]
-Face = tuple[list[Vec], str]
+from calculator import SYMBOL_TO_OP, Calculator
 
-WIDTH, HEIGHT = 900, 620
-CX, CY = WIDTH / 2, HEIGHT - 100
-CAMERA_DISTANCE = 9.0
-FOCAL = 620.0
-LIGHT = (0.35, 0.75, 0.56)
-
-WHITE = "#F4F1E8"
-SHADOW = "#D9D5C8"
-ORANGE = "#F28C28"
-POUCH = "#E8792B"
-DARK = "#30343B"
-FRAME = "#2E9CB8"
-RUBBER = "#22242A"
-SPOKE = "#AEB6BC"
+# macOS system sounds, fired non-blocking for maximum stimulus.
+SOUND_DIR = "/System/Library/Sounds"
+SOUND_PATHS = {
+    "digit": f"{SOUND_DIR}/Tink.aiff",
+    "operator": f"{SOUND_DIR}/Pop.aiff",
+    "function": f"{SOUND_DIR}/Ping.aiff",
+    "equals": f"{SOUND_DIR}/Hero.aiff",
+    "clear": f"{SOUND_DIR}/Funk.aiff",
+    "combo": f"{SOUND_DIR}/Glass.aiff",
+}
+_last_sound_at = {"t": 0.0}
 
 
-def add(a: Vec, b: Vec) -> Vec:
-    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+def play_sound(name: str) -> None:
+    """Best-effort system sound; throttled so mashing doesn't spawn a choir."""
+    now = time.monotonic()
+    if now - _last_sound_at["t"] < 0.07:
+        return
+    _last_sound_at["t"] = now
+    path = SOUND_PATHS.get(name)
+    if not path:
+        return
+    try:
+        subprocess.Popen(
+            ["afplay", path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+WINDOW_W, WINDOW_H = 920, 660
+COMBO_WINDOW = 1.5   # seconds between presses that still build a combo
+COMBO_LINGER = 2.0   # seconds the callout stays after the last press
+
+EMOJIS = ["🔥", "✨", "💯", "🎉", "😻", "🍌", "⚡", "🌈", "💥", "🦄", "👑", "🫧"]
+
+PRAISES = [
+    "すごい！",
+    "神！",
+    "エモい！",
+    "脳汁ぶぅっ！",
+    "天才かも",
+    "それな！",
+    "最高！",
+    "鳥肌！",
+    "ノリノリ！",
+    "イケてる！",
+]
+
+# Scientific key pad, left card.
+FUNC_GRID: list[tuple[list[str], list[int]]] = [
+    (["sin", "cos", "tan", "DEG"], [1, 1, 1, 1]),
+    (["ln", "log", "x²", "√"], [1, 1, 1, 1]),
+    (["π", "e", "^", "n!"], [1, 1, 1, 1]),
+]
+
+# Main numeric key pad, right card.
+KEYPAD_GRID: list[tuple[list[str], list[int]]] = [
+    (["C", "±", "%", "÷"], [1, 1, 1, 1]),
+    (["7", "8", "9", "×"], [1, 1, 1, 1]),
+    (["4", "5", "6", "−"], [1, 1, 1, 1]),
+    (["1", "2", "3", "+"], [1, 1, 1, 1]),
+    (["0", ".", "="], [2, 1, 1]),
+]
+
+GRID = KEYPAD_GRID  # kept for compatibility with tests / callers
+
+FUNCTION_LABELS = {"sin", "cos", "tan", "ln", "log", "√", "x²", "n!", "π", "e"}
+
+KEY_MAP = {
+    "enter": "=",
+    "+": "+",
+    "-": "−",
+    "*": "×",
+    "/": "÷",
+    "^": "^",
+    ".": ".",
+    "backspace": "⌫",
+    "escape": "C",
+}
+
+# Category colours: high-contrast and consistent so the eye can group keys.
+CATEGORY_COLORS = {
+    "digit": ("#26262E", "#FFFFFF"),
+    "operator": ("#FF5A1F", "#FFFFFF"),
+    "function": ("#5B2EE5", "#FFFFFF"),
+    "utility": ("#3A3A44", "#FFFFFF"),
+    "clear": ("#D32F2F", "#FFFFFF"),
+    "angle": ("#00897B", "#FFFFFF"),
+    "equals": ("#E53888", "#FFFFFF"),
+}
 
 
-def sub(a: Vec, b: Vec) -> Vec:
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def mul(a: Vec, s: float) -> Vec:
-    return (a[0] * s, a[1] * s, a[2] * s)
-
-
-def dot(a: Vec, b: Vec) -> float:
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def cross(a: Vec, b: Vec) -> Vec:
-    return (
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
+def hsv_hex(hue: float, saturation: float = 0.9, value: float = 1.0) -> str:
+    """HSV (hue in degrees) → "#RRGGBB"."""
+    hue %= 360
+    chroma = value * saturation
+    x = chroma * (1 - abs((hue / 60) % 2 - 1))
+    m = value - chroma
+    sector = int(hue // 60)
+    r, g, b = [(chroma, x, 0), (x, chroma, 0), (0, chroma, x),
+               (0, x, chroma), (x, 0, chroma), (chroma, 0, x)][sector]
+    return "#%02X%02X%02X" % (
+        int((r + m) * 255),
+        int((g + m) * 255),
+        int((b + m) * 255),
     )
 
 
-def norm(a: Vec) -> Vec:
-    length = math.sqrt(dot(a, a)) or 1.0
-    return mul(a, 1 / length)
+def neon_color() -> str:
+    return hsv_hex(random.random() * 360, 0.85, 1.0)
 
 
-def sphere(center: Vec, radii: Vec, color: str, nu: int, nv: int) -> list[Face]:
-    faces: list[Face] = []
-    rings = []
-    for i in range(nv + 1):
-        phi = math.pi * i / nv
-        ring = []
-        for j in range(nu):
-            theta = 2 * math.pi * j / nu
-            ring.append(
-                add(
-                    center,
-                    (
-                        radii[0] * math.sin(phi) * math.cos(theta),
-                        radii[1] * math.cos(phi),
-                        radii[2] * math.sin(phi) * math.sin(theta),
-                    ),
-                )
-            )
-        rings.append(ring)
-    for i in range(nv):
-        for j in range(nu):
-            k = (j + 1) % nu
-            faces.append(([rings[i][j], rings[i][k], rings[i + 1][k], rings[i + 1][j]], color))
-    return faces
+def neon_gradient(hue: float) -> ft.LinearGradient:
+    return ft.LinearGradient(
+        begin=ft.Alignment(-1, -1),
+        end=ft.Alignment(1, 1),
+        colors=[hsv_hex(hue, 0.8, 0.36), hsv_hex(hue + 70, 0.8, 0.29), hsv_hex(hue + 150, 0.8, 0.4)],
+    )
 
 
-def tube(a: Vec, b: Vec, radius: float, color: str, sides: int = 5) -> list[Face]:
-    axis = norm(sub(b, a))
-    helper = (0, 0, 1) if abs(axis[2]) < 0.9 else (0, 1, 0)
-    u = norm(cross(axis, helper))
-    v = cross(axis, u)
-    ring_a, ring_b = [], []
-    for i in range(sides):
-        angle = 2 * math.pi * i / sides
-        offset = add(mul(u, radius * math.cos(angle)), mul(v, radius * math.sin(angle)))
-        ring_a.append(add(a, offset))
-        ring_b.append(add(b, offset))
-    faces = []
-    for i in range(sides):
-        j = (i + 1) % sides
-        faces.append(([ring_a[i], ring_a[j], ring_b[j], ring_b[i]], color))
-    faces.append((list(reversed(ring_a)), color))
-    faces.append((ring_b, color))
-    return faces
+def button_colors(label: str) -> tuple[str, str]:
+    """(bgcolor, fgcolor) by key category — never random per button."""
+    if label == "=":
+        return CATEGORY_COLORS["equals"]
+    if label == "C":
+        return CATEGORY_COLORS["clear"]
+    if label == "DEG":
+        return CATEGORY_COLORS["angle"]
+    if label in SYMBOL_TO_OP:
+        return CATEGORY_COLORS["operator"]
+    if label in FUNCTION_LABELS:
+        return CATEGORY_COLORS["function"]
+    if label in ("±", "%"):
+        return CATEGORY_COLORS["utility"]
+    return CATEGORY_COLORS["digit"]
 
 
-def wheel(cx: float, cy: float, z: float, spin: float) -> list[Face]:
-    """A rim with a hollow centre and rotating spokes."""
-    faces: list[Face] = []
-    outer, inner = 0.86, 0.72
-    segments = 9
-    front, back = z + 0.055, z - 0.055
-    for i in range(segments):
-        a1 = 2 * math.pi * i / segments
-        a2 = 2 * math.pi * (i + 1) / segments
-
-        def pt(radius: float, angle: float, depth: float) -> Vec:
-            return (cx + radius * math.cos(angle), cy + radius * math.sin(angle), depth)
-
-        of1, of2 = pt(outer, a1, front), pt(outer, a2, front)
-        if1, if2 = pt(inner, a1, front), pt(inner, a2, front)
-        ob1, ob2 = pt(outer, a1, back), pt(outer, a2, back)
-        ib1, ib2 = pt(inner, a1, back), pt(inner, a2, back)
-        faces.extend(
-            [
-                ([of1, of2, if2, if1], RUBBER),
-                ([ib1, ib2, ob2, ob1], RUBBER),
-                ([ob1, ob2, of2, of1], RUBBER),
-                ([if1, if2, ib2, ib1], RUBBER),
-            ]
-        )
-    for i in range(5):
-        angle = spin + 2 * math.pi * i / 5
-        tip = (cx + inner * math.cos(angle), cy + inner * math.sin(angle), front + 0.005)
-        side_angle = angle + math.pi / 2
-        offset = (0.018 * math.cos(side_angle), 0.018 * math.sin(side_angle), 0)
-        faces.append(
-            (
-                [
-                    (cx + offset[0], cy + offset[1], front + 0.005),
-                    (cx - offset[0], cy - offset[1], front + 0.005),
-                    tip,
-                ],
-                SPOKE,
-            )
-        )
-    faces.extend(sphere((cx, cy, z), (0.11, 0.11, 0.14), DARK, 5, 3))
-    return faces
-
-
-def build_scene(t: float) -> list[Face]:
-    spin = t * 3.2
-    bob = 0.035 * math.sin(spin)
-    scenes: list[Face] = []
-    scenes.extend(wheel(-1.22, 0.86, -0.09, spin))
-    scenes.extend(wheel(1.22, 0.86, 0.09, spin))
-
-    rear = (-1.22, 0.86, 0)
-    front = (1.22, 0.86, 0)
-    crank = (0, 0.88, 0)
-    saddle_base = (-0.48, 1.72, 0)
-    head_bottom = (0.88, 1.26, 0)
-    head_top = (0.72, 1.68, 0)
-    for a, b in [
-        (crank, saddle_base),
-        (saddle_base, head_top),
-        (head_top, head_bottom),
-        (head_bottom, crank),
-        (crank, rear),
-        (saddle_base, rear),
-        (head_bottom, front),
-    ]:
-        scenes.extend(tube(a, b, 0.055, FRAME))
-    scenes.extend(tube((0.72, 1.68, -0.32), (0.72, 1.68, 0.32), 0.045, DARK))
-    scenes.extend(tube((-0.66, 1.79, 0), (-0.28, 1.79, 0), 0.06, DARK))
-
-    # Pelican: body, sweeping wings, S-curved neck, head, beak and pouch.
-    body = (-0.42, 2.38 + bob, 0)
-    scenes.extend(sphere(body, (0.88, 0.54, 0.5), WHITE, 9, 5))
-    for side in (-1, 1):
-        scenes.append(
-            (
-                [
-                    (-0.55, 2.65 + bob, side * 0.45),
-                    (-1.42, 2.5 + bob, side * 0.72),
-                    (-1.15, 1.98 + bob, side * 0.55),
-                    (-0.35, 2.06 + bob, side * 0.46),
-                ],
-                SHADOW if side < 0 else WHITE,
-            )
-        )
-    neck_points = [
-        (0.12, 2.62 + bob, 0),
-        (0.45, 3.12 + bob, 0),
-        (0.23, 3.48 + bob, 0),
-        (0.66, 3.73 + bob, 0),
-    ]
-    for a, b in zip(neck_points, neck_points[1:]):
-        scenes.extend(tube(a, b, 0.21, WHITE, 6))
-    head = (0.86, 3.78 + bob, 0)
-    scenes.extend(sphere(head, (0.33, 0.3, 0.29), WHITE, 7, 4))
-    for side in (-1, 1):
-        scenes.extend(sphere((0.98, 3.89 + bob, side * 0.24), (0.055, 0.055, 0.04), DARK, 4, 2))
-    scenes.extend(tube((1.06, 3.72 + bob, 0), (1.98, 3.54 + bob, 0), 0.085, ORANGE, 5))
-    scenes.extend(sphere((1.44, 3.38 + bob, 0), (0.42, 0.28, 0.24), POUCH, 7, 4))
-
-    # Legs follow the rotating pedals.
-    for side in (-1, 1):
-        pedal = (
-            crank[0] + 0.42 * math.cos(spin + (0 if side > 0 else math.pi)),
-            crank[1] + 0.42 * math.sin(spin + (0 if side > 0 else math.pi)),
-            side * 0.24,
-        )
-        hip = (-0.28 + side * 0.08, 2.02 + bob, side * 0.24)
-        knee = ((hip[0] + pedal[0]) / 2 + 0.16, (hip[1] + pedal[1]) / 2 - 0.08, side * 0.26)
-        scenes.extend(tube(hip, knee, 0.075, ORANGE, 4))
-        scenes.extend(tube(knee, pedal, 0.065, ORANGE, 4))
-        scenes.extend(sphere(pedal, (0.17, 0.06, 0.11), ORANGE, 5, 3))
-    return scenes
-
-
-def shade(color: str, brightness: float) -> str:
-    r, g, b = (int(color[i : i + 2], 16) for i in (1, 3, 5))
-    return "#%02X%02X%02X" % tuple(min(255, int(channel * brightness)) for channel in (r, g, b))
-
-
-def frame_shapes(t: float) -> list[Path]:
-    angle = 0.42 * math.sin(t * 0.42)
-    ca, sa = math.cos(angle), math.sin(angle)
-    tilt = -0.1
-    ct, st = math.cos(tilt), math.sin(tilt)
-    projected = []
-    for vertices, color in build_scene(t):
-        normal = norm(cross(sub(vertices[1], vertices[0]), sub(vertices[2], vertices[0])))
-        brightness = 0.56 + 0.44 * max(0.0, dot(normal, LIGHT))
-        points, depth_sum = [], 0.0
-        for x, y, z in vertices:
-            rx = x * ca + z * sa
-            rz = -x * sa + z * ca
-            ry = y * ct - rz * st
-            dz = y * st + rz * ct
-            scale = FOCAL / (CAMERA_DISTANCE - dz)
-            points.append((CX + rx * scale, CY - ry * scale))
-            depth_sum += dz
-        projected.append((depth_sum / len(vertices), points, shade(color, brightness)))
-    projected.sort(key=lambda item: item[0])
-    return [
-        Path(
-            elements=[Path.MoveTo(*points[0])]
-            + [Path.LineTo(*point) for point in points[1:]]
-            + [Path.Close()],
-            paint=Paint(color=color, style=PaintingStyle.FILL),
-        )
-        for _, points, color in projected
-    ]
-
-
-async def animate(page: ft.Page, canvas: Canvas) -> None:
-    t = 0.0
-    while True:
+async def float_up(layer: ft.Stack, emoji: str, x: float, y: float) -> None:
+    """One emoji drifting up and fading out."""
+    particle = ft.Container(
+        content=ft.Text(emoji, size=random.randint(20, 44)),
+        left=x,
+        top=y,
+        opacity=1.0,
+    )
+    layer.controls.append(particle)
+    layer.update()
+    steps = random.randint(10, 16)
+    rise = random.randint(16, 28)
+    drift = random.choice([-1, 1]) * random.randint(4, 14)
+    try:
+        for _ in range(steps):
+            particle.top -= rise
+            particle.left += drift
+            particle.opacity = max(0.0, particle.opacity - 1 / steps)
+            particle.update()
+            await asyncio.sleep(0.045)
+    finally:
         try:
-            canvas.shapes = frame_shapes(t)
-            canvas.update()
+            if particle in layer.controls:
+                layer.controls.remove(particle)
+                layer.update()
         except Exception:
-            return
-        t += 0.1
-        await asyncio.sleep(0.1)
+            pass
+
+
+async def burst(layer: ft.Stack, count: int, power: float = 1.0) -> None:
+    """Spray `count` emojis upward from the lower half of the screen."""
+    await asyncio.gather(
+        *[
+            float_up(
+                layer,
+                random.choice(EMOJIS),
+                random.uniform(10, WINDOW_W - 60),
+                random.uniform(WINDOW_H * 0.4, WINDOW_H - 120),
+            )
+            for _ in range(max(1, int(count * power)))
+        ]
+    )
+
+
+async def confetti_rain(layer: ft.Stack, count: int = 44) -> None:
+    """Emoji storm for the "=" celebration."""
+    parts = []
+    for _ in range(count):
+        part = ft.Container(
+            content=ft.Text(random.choice(EMOJIS), size=random.randint(18, 40)),
+            left=random.uniform(0, WINDOW_W - 50),
+            top=-50 - random.uniform(0, 500),
+        )
+        layer.controls.append(part)
+        parts.append(part)
+    layer.update()
+    try:
+        for _ in range(48):
+            for part in parts:
+                part.top += random.uniform(12, 26)
+                part.left += random.uniform(-5, 5)
+            layer.update()
+            await asyncio.sleep(0.04)
+    finally:
+        for part in parts:
+            if part in layer.controls:
+                layer.controls.remove(part)
+        layer.update()
+
+
+async def shake(target: ft.Control, frames: int = 8) -> None:
+    """Jitter `target` to sell the impact."""
+    for _ in range(frames):
+        target.offset = ft.Offset(
+            random.uniform(-0.02, 0.02), random.uniform(-0.012, 0.012)
+        )
+        target.update()
+        await asyncio.sleep(0.05)
+    target.offset = ft.Offset(0, 0)
+    target.update()
+
+
+async def hype(banner: ft.Text, message: str) -> None:
+    """Pop a praise phrase at the top, then hide it."""
+    banner.value = message
+    banner.visible = True
+    banner.scale = 0.3
+    banner.animate_scale = ft.Animation(260, ft.AnimationCurve.BACK)
+    banner.update()
+    await asyncio.sleep(0.05)
+    banner.scale = 1.15
+    banner.update()
+    await asyncio.sleep(1.0)
+    banner.visible = False
+    banner.update()
+
+
+async def flash(layer: ft.Stack) -> None:
+    """Full-screen white pop for clear/error moments."""
+    sheet = ft.Container(expand=True, bgcolor="#FFFFFF", opacity=0.55)
+    layer.controls.append(sheet)
+    layer.update()
+    try:
+        for step in range(6):
+            sheet.opacity = 0.55 * (1 - (step + 1) / 6)
+            sheet.update()
+            await asyncio.sleep(0.04)
+    finally:
+        if sheet in layer.controls:
+            layer.controls.remove(sheet)
+            layer.update()
+
+
+async def pulse(button: ft.Button, base_color: str) -> None:
+    """Flash the pressed key white, then restore its category colour."""
+    button.bgcolor = "#FFFFFF"
+    button.update()
+    await asyncio.sleep(0.05)
+    button.bgcolor = base_color
+    button.update()
+
+
+async def combo_drop(bar: ft.Container) -> None:
+    """Yank the combo callout down from above with a bounce."""
+    bar.offset = ft.Offset(0, -4)
+    bar.animate_offset = ft.Animation(1, ft.AnimationCurve.LINEAR)
+    bar.visible = True
+    bar.update()
+    await asyncio.sleep(0.03)
+    bar.animate_offset = ft.Animation(420, ft.AnimationCurve.BOUNCE_OUT)
+    bar.offset = ft.Offset(0, 0)
+    bar.update()
+
+
+def build_grid(
+    grid: list[tuple[list[str], list[int]]],
+    on_press,
+    on_hover,
+    buttons: dict[str, ft.Button],
+    *,
+    height: int,
+    font_size: int,
+) -> list[ft.Row]:
+    rows: list[ft.Row] = []
+    for labels, spans in grid:
+        children = []
+        for label, span in zip(labels, spans):
+            bgcolor, color = button_colors(label)
+            button = ft.Button(
+                content=ft.Text(label, size=font_size, weight=ft.FontWeight.W_800),
+                expand=span,
+                height=height,
+                bgcolor=bgcolor,
+                color=color,
+                style=ft.ButtonStyle(padding=ft.Padding(0, 8, 0, 8)),
+                animate_scale=ft.Animation(140, ft.AnimationCurve.BOUNCE_OUT),
+                on_hover=lambda event, value=label: on_hover(value),
+                on_click=lambda event, value=label: on_press(value),
+            )
+            buttons[label] = button
+            children.append(button)
+        rows.append(ft.Row(children, spacing=10))
+    return rows
+
+
+def build_cards(on_press, on_hover, buttons: dict[str, ft.Button]) -> ft.Row:
+    func_rows = build_grid(
+        FUNC_GRID, on_press, on_hover, buttons, height=60, font_size=19
+    )
+    keypad_rows = build_grid(
+        KEYPAD_GRID, on_press, on_hover, buttons, height=58, font_size=22
+    )
+    card_style = dict(
+        bgcolor="#16161E",
+        border_radius=20,
+        padding=16,
+        border=ft.Border(*(ft.BorderSide(1, "#FFFFFF22") for _ in range(4))),
+    )
+    func_card = ft.Container(
+        content=ft.Column(
+            func_rows,
+            spacing=12,
+            alignment=ft.MainAxisAlignment.CENTER,
+        ),
+        width=360,
+        height=362,
+        **card_style,
+    )
+    keypad_card = ft.Container(
+        content=ft.Column(keypad_rows, spacing=10), width=400, **card_style
+    )
+    return ft.Row(
+        [func_card, keypad_card],
+        spacing=16,
+        width=776,
+        vertical_alignment=ft.CrossAxisAlignment.START,
+    )
 
 
 def main(page: ft.Page) -> None:
-    page.title = "Pelican on a Bicycle (3D)"
-    page.padding = 0
-    page.bgcolor = "#EAF4F7"
-    canvas = Canvas(shapes=frame_shapes(0), width=WIDTH, height=HEIGHT)
+    page.title = "ドパガキ電卓"
+    page.window.width = WINDOW_W
+    page.window.height = WINDOW_H
+    page.bgcolor = "#0B0014"
+    page.padding = ft.Padding(0, 0, 0, 0)
+
+    calc = Calculator()
+    buttons: dict[str, ft.Button] = {}
+    combo = {"count": 0, "last": time.monotonic()}
+    pressed = {"label": None}
+
+    # Layers, back to front.
+    bg = ft.Container(expand=True, gradient=neon_gradient(0))
+    particle_layer = ft.Stack([], expand=True)
+    flash_layer = ft.Stack([], expand=True)
+
+    expression_view = ft.Text(
+        value="",
+        size=16,
+        color="#FFFFFFAA",
+        text_align=ft.TextAlign.END,
+        no_wrap=True,
+        width=680,
+    )
+    sound = {"on": True}
+
+    def toggle_sound() -> None:
+        sound["on"] = not sound["on"]
+        sound_button.icon = ft.Icons.VOLUME_UP if sound["on"] else ft.Icons.VOLUME_OFF
+        sound_button.update()
+
+    sound_button = ft.IconButton(
+        icon=ft.Icons.VOLUME_UP,
+        icon_size=20,
+        tooltip="サウンド ON/OFF",
+        on_click=lambda event: toggle_sound(),
+    )
+    display_view = ft.Text(
+        value="0",
+        size=58,
+        weight=ft.FontWeight.W_700,
+        color="#FFFFFF",
+        text_align=ft.TextAlign.END,
+        no_wrap=True,
+        width=728,
+    )
+    panel = ft.Container(
+        content=ft.Column(
+            [
+                ft.Row([expression_view, sound_button], spacing=8),
+                display_view,
+            ],
+            spacing=2,
+        ),
+        padding=ft.Padding(24, 18, 24, 18),
+        border_radius=24,
+        bgcolor="#15151F",
+        width=776,
+        border=ft.Border(*(ft.BorderSide(2, "#FF4FD8") for _ in range(4))),
+        shadow=ft.BoxShadow(
+            spread_radius=8, blur_radius=28, color="#FF00FF33", offset=ft.Offset(0, 0)
+        ),
+        animate_scale=ft.Animation(160, ft.AnimationCurve.BOUNCE_OUT),
+        animate_offset=ft.Animation(160, ft.AnimationCurve.EASE_OUT),
+    )
+
+    banner = ft.Text(
+        "",
+        size=32,
+        weight=ft.FontWeight.W_900,
+        color="#FFEE58",
+        text_align=ft.TextAlign.CENTER,
+        visible=False,
+    )
+    banner.shadow = ft.BoxShadow(
+        spread_radius=2, blur_radius=12, color="#FF00AA88", offset=ft.Offset(0, 0)
+    )
+    banner_bar = ft.Container(
+        content=banner,
+        left=0,
+        right=0,
+        top=14,
+        align=ft.Alignment(0, -1),
+    )
+
+    # Combo callout: drops in from above and lands with a "bon!".
+    combo_text = ft.Text(
+        "",
+        size=40,
+        weight=ft.FontWeight.W_900,
+        color="#FFEE58",
+        text_align=ft.TextAlign.CENTER,
+    )
+    combo_text.shadow = ft.BoxShadow(
+        spread_radius=3, blur_radius=16, color="#00FFFF88", offset=ft.Offset(0, 0)
+    )
+    combo_sub = ft.Text(
+        "",
+        size=20,
+        weight=ft.FontWeight.W_800,
+        color="#FFFFFF",
+        text_align=ft.TextAlign.CENTER,
+    )
+    combo_bar = ft.Container(
+        content=ft.Column(
+            [combo_text, combo_sub],
+            spacing=0,
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+        left=0,
+        right=0,
+        top=190,
+        align=ft.Alignment(0, -1),
+        visible=False,
+        animate_offset=ft.Animation(420, ft.AnimationCurve.BOUNCE_OUT),
+    )
+
+    def refresh() -> None:
+        display_view.value = calc.display
+        expression_view.value = calc.expression
+        display_view.color = "#FF5555" if calc.error else "#FFFFFF"
+        length = len(calc.display)
+        display_view.size = 58 if length <= 9 else 44 if length <= 12 else 32
+        expression_view.size = 16 if len(calc.expression) <= 40 else 12
+        angle_button = buttons.get("DEG")
+        if angle_button is not None:
+            angle_button.content.value = calc.angle_label
+        page.update()
+
+    def recolor(label: str) -> None:
+        button = buttons.get(label)
+        if button is not None:
+            button.scale = 1.06
+            button.update()
+
+    def press(label: str) -> None:
+        now = time.monotonic()
+        if now - combo["last"] < COMBO_WINDOW:
+            combo["count"] += 1
+        else:
+            combo["count"] = 1
+        combo["last"] = now
+
+        if label == "C":
+            calc.clear()
+            combo["count"] = 0
+            combo_bar.visible = False
+            combo_bar.update()
+            page.run_task(flash, flash_layer)
+        elif label == "⌫":
+            calc.backspace()
+        elif label == "±":
+            calc.toggle_sign()
+        elif label == "%":
+            calc.percent()
+        elif label == "=":
+            calc.equals()
+        elif label == "DEG":
+            calc.toggle_angle()
+        elif label in FUNCTION_LABELS:
+            calc.apply_function(label)
+        elif label in SYMBOL_TO_OP:
+            calc.press_operator(label)
+        elif label == ".":
+            calc.dot()
+        else:
+            calc.digit(label)
+
+        # Dopamine delivery (without wrecking the colour code).
+        if sound["on"]:
+            if label == "C":
+                play_sound("clear")
+            elif label == "=":
+                play_sound("equals")
+            elif label in FUNCTION_LABELS or label == "DEG":
+                play_sound("function")
+            elif label in SYMBOL_TO_OP:
+                play_sound("operator")
+            else:
+                play_sound("digit")
+
+        previous = buttons.get(pressed["label"])
+        if previous is not None and pressed["label"] != label:
+            previous.scale = 1.0
+            previous.update()
+        button = buttons.get(label)
+        if button is not None:
+            button.scale = 1.16
+            button.update()
+            pressed["label"] = label
+            page.run_task(pulse, button, button_colors(label)[0])
+
+        combo_power = min(combo["count"], 20) / 20
+        if combo["count"] >= 2:
+            combo_text.value = f"{combo['count']} COMBO!! 🔥"
+            combo_text.color = neon_color()
+            combo_text.size = int(min(30 + combo["count"] * 3, 64))
+            combo_sub.value = random.choice(PRAISES) if combo["count"] >= 3 else ""
+            combo_sub.color = neon_color()
+            page.run_task(combo_drop, combo_bar)
+            if sound["on"]:
+                play_sound("combo")
+
+        panel.scale = 1.0 + random.uniform(0.005, 0.02 + combo_power * 0.05)
+        panel.offset = ft.Offset(
+            random.uniform(-0.004, 0.004), random.uniform(-0.003, 0.003)
+        )
+        panel.update()
+        body_wrap.offset = ft.Offset(
+            random.uniform(-0.003, 0.003) - 0.002 * combo_power,
+            random.uniform(-0.002, 0.002),
+        )
+        page.run_task(burst, particle_layer, min(2 + combo["count"], 10))
+
+        if label == "=":
+            page.run_task(hype, banner, random.choice(PRAISES))
+            page.run_task(confetti_rain, particle_layer, count=70)
+            page.run_task(shake, body_wrap, frames=12)
+            page.run_task(flash, flash_layer)
+
+        refresh()
+
+    cards = build_cards(press, recolor, buttons)
+    body = ft.Column(
+        [
+            panel,
+            cards,
+            ft.Text(
+                "連打でコンボ！ = でお祝い 🎉",
+                size=14,
+                color="#FFFFFFCC",
+                text_align=ft.TextAlign.CENTER,
+            ),
+        ],
+        spacing=16,
+        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+    )
+    body_wrap = ft.Column(
+        [body],
+        expand=True,
+        alignment=ft.MainAxisAlignment.CENTER,
+        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+    )
+
     page.add(
         ft.Stack(
-            [
-                canvas,
-                ft.Container(
-                    content=ft.Text(
-                        "Pelican on a Bicycle · low-poly 3D",
-                        size=15,
-                        color="#315A66",
-                        weight=ft.FontWeight.W_600,
-                    ),
-                    left=20,
-                    top=16,
-                ),
-            ],
-            width=WIDTH,
-            height=HEIGHT,
+            [bg, particle_layer, body_wrap, flash_layer, banner_bar, combo_bar],
+            expand=True,
+            fit=ft.StackFit.EXPAND,
+            alignment=ft.Alignment(0, 0),
         )
     )
-    page.run_task(animate, page, canvas)
+
+    async def background_loop() -> None:
+        hue = random.random() * 360
+        while True:
+            try:
+                bg.gradient = neon_gradient(hue)
+                bg.update()
+                now = time.monotonic()
+                if combo["count"] >= 2 and now - combo["last"] > COMBO_LINGER:
+                    combo["count"] = 0
+                    combo_bar.visible = False
+                    combo_bar.update()
+                # Bored? The app pings you with a sparkle instead.
+                if now - combo["last"] > 2.5 and random.random() < 0.02:
+                    page.run_task(burst, particle_layer, 1)
+            except Exception:
+                return
+            hue = (hue + 3 + min(combo["count"], 30)) % 360
+            await asyncio.sleep(0.06)
+
+    def on_key(event: ft.KeyboardEvent) -> None:
+        key = (event.key or "").lower()
+        if key in KEY_MAP:
+            press(KEY_MAP[key])
+        elif len(key) == 1 and key.isdigit():
+            press(key)
+
+    page.on_keyboard_event = on_key
+    page.run_task(background_loop)
+    refresh()
 
 
 if __name__ == "__main__":
