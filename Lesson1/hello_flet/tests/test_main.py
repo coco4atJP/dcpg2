@@ -19,6 +19,14 @@ def feed(calc: Calculator, *keys: str) -> None:
             calc.equals()
         elif key == "DEG":
             calc.toggle_angle()
+        elif key == "MC":
+            calc.memory_clear()
+        elif key == "MR":
+            calc.memory_recall()
+        elif key == "M+":
+            calc.memory_add()
+        elif key == "M−":
+            calc.memory_subtract()
         elif key in ("÷", "×", "−", "+", "^"):
             calc.press_operator(key)
         elif key in ("sin", "cos", "tan", "ln", "log", "√", "x²", "n!", "π", "e"):
@@ -146,6 +154,55 @@ def test_constants_pi_and_e():
     assert calc.display.startswith("3.141592653")
     feed(calc, "C", "e")
     assert calc.display.startswith("2.718281828")
+
+
+def test_memory_add_recall_and_clear_survives_c():
+    calc = Calculator()
+    feed(calc, "5", "M+")
+    assert calc.has_memory
+    assert calc.expression == "M = 5"
+    feed(calc, "C")  # C must not clear memory; only MC does.
+    assert calc.has_memory
+    feed(calc, "MR")
+    assert calc.display == "5"
+    feed(calc, "MC")
+    assert not calc.has_memory
+    feed(calc, "MR")  # nothing stored: no-op
+    assert calc.display == "5"
+
+
+def test_memory_accumulates_and_subtracts():
+    calc = Calculator()
+    feed(calc, "1", "0", "M+", "3", "M−", "MR")
+    assert calc.display == "7"
+
+
+def test_memory_recall_feeds_into_calculation():
+    calc = Calculator()
+    feed(calc, "5", "M+", "C", "2", "+", "MR", "=")
+    assert calc.display == "7"
+    assert calc.expression == "2 + 5 ="
+
+
+def test_operator_after_memory_recall_keeps_pending_operation():
+    calc = Calculator()
+    feed(calc, "5", "M+", "C", "2", "+", "MR", "+", "3", "=")
+    assert calc.display == "10"
+    assert calc.expression == "7 + 3 ="
+
+
+def test_operator_after_memory_add_keeps_pending_operation():
+    calc = Calculator()
+    feed(calc, "2", "+", "3", "M+", "+", "4", "=")
+    assert calc.display == "9"
+    assert calc.expression == "5 + 4 ="
+
+
+def test_operator_after_function_result_keeps_pending_operation():
+    calc = Calculator()
+    feed(calc, "2", "+", "9", "√", "+", "4", "=")
+    assert calc.display == "9"
+    assert calc.expression == "5 + 4 ="
 
 
 def test_calculate_helpers():
